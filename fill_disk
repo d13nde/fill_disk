@@ -1,6 +1,8 @@
 #!/bin/bash
 # Fill Disk with random data for testing
 
+set -o pipefail
+
 myname=`basename $0`
 usage() {
   echo "Usage: $myname [-d dircount] [-f filecount] [-b maxblockcount] [-s blocksize] [-v] [-q] [-h]"
@@ -24,6 +26,19 @@ EOF
   exit
 }
 
+validate_count() {
+  local option=$1
+  local value=$2
+  if [[ ! $value =~ ^[0-9]+$ ]]; then
+    echo "Error: -${option} must be a non-negative decimal integer." >&2
+    return 2
+  fi
+  while [[ ${#value} -gt 1 && $value == 0* ]]; do
+    value=${value#0}
+  done
+  printf '%s' "$value"
+}
+
 # set defaults
 dirmax=50
 filemax=50
@@ -33,16 +48,14 @@ verbose=0
 quiet=0
 
 # random stream of data
-cdz="cat /dev/zero"
-ose="openssl enc -aes-256-ctr -pass pass:testing123 -iter 3"
-ddcmd="dd iflag=fullblock "
+ddcmd=(dd iflag=fullblock)
 
 # get options and params
 while getopts ":d:f:b:s:hvq" flag; do
   case "${flag}" in
-    d) dirmax=${OPTARG};;
-    f) filemax=${OPTARG};;
-    b) blockmax=${OPTARG};;
+    d) dirmax=$(validate_count d "$OPTARG") || exit $?;;
+    f) filemax=$(validate_count f "$OPTARG") || exit $?;;
+    b) blockmax=$(validate_count b "$OPTARG") || exit $?;;
     s) blocksize=${OPTARG};;
     v) verbose=1;;
     q) quiet=1;;
@@ -53,8 +66,13 @@ while getopts ":d:f:b:s:hvq" flag; do
 done
 if ((verbose)); then
   echo "Creating $dirmax directories each containing $filemax files with max blockcount of $blockmax and a blocksize of $blocksize"
-  ddcmd+=" status=progress"
+  ddcmd+=(status=progress)
   quiet=0
+fi
+
+if ((blockmax == 0)); then
+  echo "Error: -b must be greater than zero." >&2
+  exit 2
 fi
 
 if ((quiet)); then
@@ -83,12 +101,14 @@ for ((d=1; d<=$dirmax; d++)); do
     else
       logdate=$(date '+%F %T')
       echo "${logdate}: writing testfile: $testfile with $bc blocks of $blocksize"
-      $cdz | $ose | $ddcmd bs=$blocksize count=$bc of=$testfile
+      dd if=/dev/zero bs="$blocksize" count="$bc" status=none |
+        openssl enc -aes-256-ctr -pass pass:testing123 -iter 3 |
+        "${ddcmd[@]}" bs="$blocksize" count="$bc" of="$testfile"
       ddstatus=$?
       if (( $ddstatus )); then
         logdate=$(date '+%F %T')
         echo "${logdate}: dd ended with errorcode: $ddstatus"
-        break 2
+        exit "$ddstatus"
       fi
     fi
   done  #
